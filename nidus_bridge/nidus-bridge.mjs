@@ -55,6 +55,7 @@ const nidus = async (fn, args = {}) => {
 let registry = { entities: new Map(), devices: new Map(), areas: new Map() };
 let registryAt = 0;
 let registryLoaded = false;
+let strangers = new Set();
 function readRegistry() {
   return new Promise((resolve, reject) => {
     if (typeof WebSocket === "undefined") return reject(new Error("no WebSocket in this Node"));
@@ -310,9 +311,15 @@ async function tick() {
   // Home Assistant's own list of entities says which switches are settings toggles (a speaker's "crossfade", a Wi-Fi
   // network's on/off) and which are things in a room. Without that list every toggle would look like a smart plug,
   // so nothing at all is reported until it has loaded once. After that, a failed refresh keeps the last good list.
-  if (!registryLoaded || Date.now() - registryAt > 5 * 60_000) {
+  // A switch the list has never heard of was added a moment ago (a laptop just chosen in UniFi, say). The list is
+  // read again at once, at most every 20 seconds, so the newcomer is never shown as a smart plug in the meantime.
+  // A switch that is still unknown after a fresh read (one set up by hand in a file) is not asked about again.
+  const unknown = () => states.filter((e) => e.entity_id.startsWith("switch.") && !registry.entities.has(e.entity_id)).map((e) => e.entity_id);
+  const stranger = registryLoaded && Date.now() - registryAt > 20_000 && unknown().some((id) => !strangers.has(id));
+  if (!registryLoaded || stranger || Date.now() - registryAt > 5 * 60_000) {
     try {
       registry = await readRegistry(); registryAt = Date.now(); registryLoaded = true;
+      strangers = new Set(unknown());
     } catch (e) {
       if (!registryLoaded) {
         say(`Waiting for Home Assistant's device list (${e.message}). Nothing is reported until it loads.`);
