@@ -148,6 +148,17 @@ function reading(e) {
   // Home Assistant's own "streaming" and "idle" are not passed on, because neither shows that live video would actually
   // play. Nothing here opens a stream, so whether video works is sent as "unknown".
   if (domain === "camera") return camerasOn() ? { kind: "camera", state: { video: "unknown" } } : null;
+  // An air monitor (Airthings and the like) reports each measure as its own sensor. Radon has no class of its own in
+  // Home Assistant, so it is known by its unit, and is always passed on in pCi/L (1 pCi/L is 37 Bq/m³).
+  if (domain === "sensor") {
+    const unit = String(a.unit_of_measurement ?? ""), v = num(e.state);
+    if (cls === "carbon_dioxide") return { kind: "air", state: { co2: v } };
+    if (cls === "pm25") return { kind: "air", state: { pm25: v } };
+    if (cls === "pm1") return { kind: "air", state: { pm1: v } };
+    if (cls === "volatile_organic_compounds" || cls === "volatile_organic_compounds_parts") return { kind: "air", state: { voc: v } };
+    if (/^Bq\/m/.test(unit)) return { kind: "air", state: { radon: v === null ? null : Math.round((v / 37) * 10) / 10 } };
+    if (/^pCi\/L/i.test(unit)) return { kind: "air", state: { radon: v } };
+  }
   if (domain === "sensor" && cls === "humidity") return { kind: "climate", state: { humidity: num(e.state) } };
   if (domain === "sensor" && cls === "temperature") return { kind: "climate", state: { temp: num(e.state) } };
   return null;
@@ -187,7 +198,7 @@ export function toDevices(states, reg = registry) {
   }
 
   const out = new Map(), main = new Map(), cams = new Map();
-  const sensors = [];
+  const sensors = [], airs = [];
   for (const e of states) {
     const r = info(e.entity_id);
     // Settings toggles and diagnostics (a speaker's "crossfade" switch, a router port) are not things in a room.
@@ -201,10 +212,21 @@ export function toDevices(states, reg = registry) {
     const device = { external_id: e.entity_id, name: wifiName ?? e.attributes?.friendly_name ?? e.entity_id, kind: read.kind, online: !gone, state: gone ? {} : read.state, area: areaOf(e.entity_id) };
     const level = battery.get(r.device_id ?? e.entity_id);
     if (!gone && level !== undefined) device.state.battery = level;
+    if (read.kind === "air") { airs.push({ e, r, device }); continue; }
     if (read.kind === "climate") { sensors.push({ e, r, device }); continue; }
     out.set(device.external_id, device);
     if (read.kind === "camera" && r.device_id && !cams.has(r.device_id)) cams.set(r.device_id, device);
     if (r.device_id && (read.kind === "thermostat" || read.kind === "presence") && !main.has(r.device_id)) main.set(r.device_id, device);
+  }
+  // The measures of one air monitor become one device, and its temperature and humidity join it below.
+  for (const { e, r, device } of airs) {
+    const id = r.device_id ? `device:${r.device_id}:air` : device.external_id, have = out.get(id);
+    if (have) { for (const [k, v] of Object.entries(device.state)) if (have.state[k] === undefined || have.state[k] === null) have.state[k] = v; have.online = have.online || device.online; }
+    else {
+      const made = { ...device, external_id: id, name: deviceName(e.entity_id) ?? device.name };
+      out.set(id, made);
+      if (r.device_id && !main.has(r.device_id)) main.set(r.device_id, made);
+    }
   }
   // A temperature or humidity reading joins the thermostat or presence sensor it is part of. Two readings
   // from one standalone sensor become one device. A reading with no device stands on its own.
