@@ -256,10 +256,19 @@ export function toDevices(states, reg = registry) {
 
 // ---------------------------------------------------------------- Nidus -> Home Assistant
 /** Carry out one Nidus command in Home Assistant. Throws with a sentence a person can read. */
-async function run(c) {
+export async function run(c, reg = registry) {
   const [domain] = c.external_id.split("."), target = { entity_id: c.external_id }, a = c.args ?? {};
   const call = (service, data = {}, d = domain) => ha(`services/${d}/${service}`, { ...target, ...data });
   switch (`${c.kind}:${c.command}`) {
+    // A TV's dashboard is a page in its own browser. "browser" opens that browser (Samsung lists it as the source
+    // "Internet"); "fullscreen" presses OK on the TV's remote, which is what the dashboard page waits for.
+    case "tv:browser": return call("select_source", { source: "Internet" });
+    case "tv:fullscreen": {
+      const dev = reg.entities.get(c.external_id)?.device_id;
+      const remote = dev && [...reg.entities].find(([id, r]) => id.startsWith("remote.") && r.device_id === dev)?.[0];
+      if (!remote) throw new Error("This TV has no remote in Home Assistant, so OK cannot be pressed on it.");
+      return ha("services/remote/send_command", { entity_id: remote, command: "KEY_ENTER" });
+    }
     case "plug:on": case "tv:on": return call("turn_on");
     case "plug:off": case "tv:off": return call("turn_off");
     case "speaker:play": return call("media_play");
